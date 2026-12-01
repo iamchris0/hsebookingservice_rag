@@ -3,7 +3,10 @@
 import { useState, useEffect } from "react"
 import { Card, CardContent, CardFooter } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Trash2, Edit, Mail, BookOpen, GraduationCap, UsersRound, Send, DollarSign, CreditCard, UserCircle2, Tag } from "lucide-react"
+import { Trash2, Edit, Mail, BookOpen, GraduationCap, UsersRound, Send, DollarSign, CreditCard, UserCircle2, Tag, Archive } from "lucide-react"
+
+/** "2026-10-31" → "31.10.2026" */
+const formatDate = (isoDate: string) => isoDate.split("-").reverse().join(".")
 
 function ConfirmDeleteDialog({
   isOpen,
@@ -85,6 +88,10 @@ interface GroupCardProps {
   paymentType?: "money" | "credits" | null
   bookingStatus?: "pending" | "active"
   hideAssistantName?: boolean
+  /** Archived course: read-only card, no edit / delete / accept */
+  archived?: boolean
+  /** When the course's last module ended, YYYY-MM-DD */
+  endsOn?: string | null
   onMoreDetails?: () => void
   onAboutAssistant?: () => void
   onSelectAssistant?: () => void
@@ -215,12 +222,13 @@ function NoAssistantCard({ discipline, faculty, program, modules, groupsCount, a
 function MyGroupCard({
   discipline, faculty, program, modules, groupsCount,
   studentFirstName, studentLastName, studentEmail, studentTelegram,
-  paymentType, bookingStatus, onMoreDetails, onAboutAssistant, onEdit, onAccept, onDelete,
+  paymentType, bookingStatus, archived, endsOn, onMoreDetails, onAboutAssistant, onEdit, onAccept, onDelete,
 }: GroupCardProps) {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const isMoney = paymentType === "money"
   const isCredits = paymentType === "credits"
-  const isPending = bookingStatus === "pending"
+  // an archived course can't be changed any more, so a pending request only shows details
+  const isPending = bookingStatus === "pending" && !archived
 
   return (
     <>
@@ -251,20 +259,33 @@ function MyGroupCard({
                   </span>
                 </div>
               )}
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 text-gray-400 hover:text-[#2300fa] hover:bg-gray-100"
-                title="Редактировать карточку"
-                onClick={onEdit}
-              >
-                <Edit className="h-3.5 w-3.5" />
-              </Button>
-              <Button variant="ghost" size="icon" className="h-7 w-7 text-[#ff1ef7] hover:text-[#ff1ef7] hover:bg-red-50" onClick={() => setConfirmOpen(true)}>
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
+              {!archived && (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-gray-400 hover:text-[#2300fa] hover:bg-gray-100"
+                    title="Редактировать карточку"
+                    onClick={onEdit}
+                  >
+                    <Edit className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button variant="ghost" size="icon" className="h-7 w-7 text-[#ff1ef7] hover:text-[#ff1ef7] hover:bg-red-50" onClick={() => setConfirmOpen(true)}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </>
+              )}
             </div>
           </div>
+
+          {archived && (
+            <div className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-gray-100 border border-gray-200">
+              <Archive className="h-3 w-3 text-gray-500" />
+              <span className="text-[10px] font-semibold text-gray-600">
+                {endsOn ? `Курс завершён ${formatDate(endsOn)}` : "В архиве"}
+              </span>
+            </div>
+          )}
 
           {/* Email + Telegram side by side */}
           <div className="grid grid-cols-2 gap-2">

@@ -7,6 +7,7 @@ import postgres from "@fastify/postgres";
 import dotenv from "dotenv";
 import bcrypt from "bcrypt";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { archiveFinishedOffers, offerEndsOnSql } from "./archive.js";
 
 dotenv.config();
 
@@ -976,6 +977,34 @@ app.addHook("onReady", async () => {
   }
 });
 
+// Offers whose last module is over go to the archive: at startup, then every hour
+const ARCHIVE_EVERY_MS = 60 * 60 * 1000;
+let archiveTimer: NodeJS.Timeout | undefined;
+
+async function runArchive() {
+  let client;
+  try {
+    client = await app.pg.connect();
+    const ids = await archiveFinishedOffers(client);
+    if (ids.length > 0) app.log.info(`В архив ушли завершившиеся курсы: ${ids.length} (id ${ids.join(", ")})`);
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    app.log.warn(`Не удалось перенести завершившиеся курсы в архив: ${errorMessage}`);
+  } finally {
+    client?.release();
+  }
+}
+
+app.addHook("onReady", async () => {
+  await runArchive();
+  archiveTimer = setInterval(runArchive, ARCHIVE_EVERY_MS);
+  archiveTimer.unref();
+});
+
+app.addHook("onClose", async () => {
+  if (archiveTimer) clearInterval(archiveTimer);
+});
+
 // GET /api/disciplines — list all disciplines
 app.get(
   "/api/disciplines",
@@ -1931,20 +1960,10 @@ app.put<{
   }
 );
 
-// GET /api/teacher/groups — open offers for the current teacher with bookings
-app.get(
-  "/api/teacher/groups",
-  { preHandler: [app.authenticate] },
-  async (request, reply) => {
-    const user = request.user as { id: number; role: string };
-    if (user.role !== "teacher") {
-      return reply.code(403).send({ error: "Forbidden" });
-    }
-
-    const client = await app.pg.connect();
-    try {
-      const result = await client.query(
-        `SELECT
+// The current teacher's offers with their bookings, for «Мои группы» and «Архив групп».
+// ends_on — when the offer's last module ends (YYYY-MM-DD; null without modules).
+function teacherOffersSql(where: string, orderBy: string) {
+  return `SELECT
            co.id,
            co.discipline_id,
            d.name AS discipline,
@@ -1983,13 +2002,58 @@ app.get(
              JOIN dc_new.users s ON s.id = b.student_id
              LEFT JOIN dc_new.student_profiles sp ON sp.user_id = b.student_id
              WHERE b.offer_id = co.id AND b.status IN ('active', 'pending')
-           ), '[]'::json) AS bookings
+           ), '[]'::json) AS bookings,
+           to_char(${offerEndsOnSql("co")}, 'YYYY-MM-DD') AS ends_on
          FROM dc_new.course_offers co
          JOIN dc_new.disciplines d ON co.discipline_id = d.id
          JOIN dc_new.programs    p ON co.program_id    = p.id
          JOIN dc_new.faculties   f ON p.faculty_id     = f.id
-         WHERE co.teacher_id = $1 AND co.status = 'open'
-         ORDER BY co.created_at DESC`,
+         WHERE co.teacher_id = $1 AND ${where}
+         ORDER BY ${orderBy}`;
+}
+
+// GET /api/teacher/groups — open offers for the current teacher with bookings
+app.get(
+  "/api/teacher/groups",
+  { preHandler: [app.authenticate] },
+  async (request, reply) => {
+    const user = request.user as { id: number; role: string };
+    if (user.role !== "teacher") {
+      return reply.code(403).send({ error: "Forbidden" });
+    }
+
+    const client = await app.pg.connect();
+    try {
+      const result = await client.query(
+        teacherOffersSql("co.status = 'open'", "co.created_at DESC"),
+        [user.id]
+      );
+      return result.rows;
+    } finally {
+      client.release();
+    }
+  }
+);
+
+// GET /api/teacher/groups/archive — the teacher's archived offers that had assistants, latest first.
+// Offers removed with «Удалить курс» had no bookings, so they don't show up here.
+app.get(
+  "/api/teacher/groups/archive",
+  { preHandler: [app.authenticate] },
+  async (request, reply) => {
+    const user = request.user as { id: number; role: string };
+    if (user.role !== "teacher") {
+      return reply.code(403).send({ error: "Forbidden" });
+    }
+
+    const client = await app.pg.connect();
+    try {
+      const result = await client.query(
+        teacherOffersSql(
+          `co.status = 'archived'
+           AND EXISTS (SELECT 1 FROM dc_new.bookings b WHERE b.offer_id = co.id AND b.status IN ('active', 'pending'))`,
+          "ends_on DESC NULLS LAST, co.updated_at DESC"
+        ),
         [user.id]
       );
       return result.rows;

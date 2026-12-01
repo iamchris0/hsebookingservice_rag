@@ -18,6 +18,8 @@ type SelectedItem = { offer: TeacherOffer; booking: TeacherBooking } | null
 
 export function MyGroupsSection() {
   const [offers, setOffers] = useState<TeacherOffer[]>([])
+  // courses whose last module is over (moved to the archive by the server)
+  const [archivedOffers, setArchivedOffers] = useState<TeacherOffer[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [selectedItem, setSelectedItem] = useState<SelectedItem>(null)
   const [selectAssistantOffer, setSelectAssistantOffer] = useState<TeacherOffer | null>(null)
@@ -29,16 +31,19 @@ export function MyGroupsSection() {
   const fetchGroups = async () => {
     try {
       const token = localStorage.getItem("token")
-      const response = await fetch(`${BACKEND_URL}/api/teacher/groups`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      if (!response.ok) return
-      const raw: TeacherOffer[] = await response.json()
-      const mapped = raw.map((o) => ({
-        ...o,
-        discipline: toDisplayDiscipline(o.discipline),
-      }))
-      setOffers(mapped)
+      const headers = { Authorization: `Bearer ${token}` }
+      const load = async (path: string): Promise<TeacherOffer[] | null> => {
+        const response = await fetch(`${BACKEND_URL}${path}`, { headers })
+        if (!response.ok) return null
+        const raw: TeacherOffer[] = await response.json()
+        return raw.map((o) => ({ ...o, discipline: toDisplayDiscipline(o.discipline) }))
+      }
+      const [open, archived] = await Promise.all([
+        load("/api/teacher/groups"),
+        load("/api/teacher/groups/archive").catch(() => null),
+      ])
+      if (open) setOffers(open)
+      if (archived) setArchivedOffers(archived)
     } catch {
       // fail silently
     } finally {
@@ -204,6 +209,9 @@ export function MyGroupsSection() {
       if (a.booking.status === b.booking.status) return 0
       return a.booking.status === "pending" ? -1 : 1
     })
+  // Archive: the assistants of finished courses, latest course first (the server's order)
+  const archiveItems = archivedOffers
+    .flatMap((o) => o.bookings.map((b: TeacherBooking) => ({ offer: o, booking: b })))
 
   return (
     <div className="space-y-6">
@@ -346,13 +354,40 @@ export function MyGroupsSection() {
             )}
           </CollapsibleSection>
 
-          {/* Section 3: Archive (empty for now) */}
+          {/* Section 3: Archive — groups of courses whose last module is over (read-only) */}
           <CollapsibleSection
             title="Архив групп"
-            count={0}
+            count={archiveItems.length}
             defaultOpen={false}
           >
-            <p className="text-sm text-gray-400 italic p-2">Архив групп пуст.</p>
+            {archiveItems.length === 0 ? (
+              <p className="text-sm text-gray-400 italic p-2">Архив групп пуст.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {archiveItems.map(({ offer, booking }) => (
+                  <GroupCard
+                    key={booking.booking_id}
+                    offerId={String(offer.id)}
+                    bookingId={booking.booking_id}
+                    discipline={offer.discipline}
+                    faculty={offer.faculty}
+                    program={offer.program}
+                    modules={offer.modules}
+                    groupsCount={booking.num_groups}
+                    studentFirstName={booking.student_first_name}
+                    studentLastName={booking.student_last_name}
+                    studentEmail={booking.student_email}
+                    studentTelegram={booking.student_telegram ?? undefined}
+                    paymentType={booking.payment_type}
+                    bookingStatus={booking.status}
+                    archived={true}
+                    endsOn={offer.ends_on}
+                    onMoreDetails={() => setSelectedItem({ offer, booking })}
+                    onAboutAssistant={() => setAboutStudentId(String(booking.student_id))}
+                  />
+                ))}
+              </div>
+            )}
           </CollapsibleSection>
         </>
       )}
