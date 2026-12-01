@@ -91,6 +91,8 @@ export interface TeacherOffer {
   available_groups: number
   links: { name: string; url: string }[]
   bookings: TeacherBooking[]
+  /** When the last module ends, YYYY-MM-DD; after it the course goes to the archive */
+  ends_on: string | null
 }
 
 // Course creation (POST /api/teacher/offers)
